@@ -12,7 +12,7 @@ import compushady.formats
 from compushady import Buffer, HEAP_READBACK, HEAP_UPLOAD, Compute
 from compushady.shaders import hlsl
 
-THREAD_NUM = 256
+THREAD_NUM = 128
 
 SHADER_DIRECTORY = 'Shaders/Compute/'
 
@@ -23,6 +23,7 @@ PREFIX_SUM_BLOCKS_SHADER_PATH = SHADER_DIRECTORY + 'PrefixSum.hlsl'
 PREFIX_SUM_BLOCK_SUMS_SHADER_PATH = SHADER_DIRECTORY + 'PrefixSumBlockSums.hlsl'
 PREFIX_SUM_FINALIZE_SHADER_PATH = SHADER_DIRECTORY + 'PrefixSumFinalize.hlsl'
 SORT_PARTICLE_INDICES_SHADER_PATH = SHADER_DIRECTORY + 'SortParticleIndices.hlsl'
+PACK_RENDER_PARTICLES_SHADER_PATH = SHADER_DIRECTORY + 'PackRenderParticles.hlsl'
 CLEAR_SHADER_PATH = SHADER_DIRECTORY + 'ClearShader.hlsl'
 PRESHADER_PATH = SHADER_DIRECTORY + 'PreShader.hlsl'
 
@@ -70,6 +71,12 @@ class ComputeEngine:
         
         self.InitializeShader()
 
+        # Rendering uses alternating compact snapshots instead of reading the
+        # simulation buffer directly while it is being updated.
+        self._renderBufferLock = threading.Lock()
+        self._renderBufferIndex = 0
+        self.packRenderParticles[0].dispatch(self.particleDispatchX, 1, 1)
+
         # Auto-enable async sampling when a project-specific EnergyBuffer exists.
         if 'EnergyBuffer' in self.__dict__:
             self.ConfigureAsyncReadback(sourceBuffer=self.TotalEnergyBuffer, sampleSize=4, intervalFrames=120, slots=4, lagSamples=2)
@@ -106,6 +113,12 @@ class ComputeEngine:
     def InitializeIOBuffers(self):
         self.ParticlesBuffer = Buffer(self.particles.bufferSize * self.particles.size, stride=self.particles.bufferSize)
         self.ParticlesUpload = Buffer(self.ParticlesBuffer.size, HEAP_UPLOAD)
+
+        # RenderParticle is { float2 position; uint id; } (12 bytes).
+        self.RenderParticlesBuffers = [
+            Buffer(12 * self.particles.size, stride=12),
+            Buffer(12 * self.particles.size, stride=12),
+        ]
 
         self.EnergyBuffer = Buffer(4 * self.particleDispatchX, format=compushady.formats.R32_FLOAT)
         self.TotalEnergyBuffer = Buffer(4, format=compushady.formats.R32_FLOAT)
@@ -206,6 +219,14 @@ class ComputeEngine:
             uav=[self.ParticlesBuffer, self.EnergyBuffer]
         )
 
+        with open(PACK_RENDER_PARTICLES_SHADER_PATH) as file:
+            packRenderParticles = hlsl.compile(file.read())
+
+        self.packRenderParticles = [
+            Compute(shader=packRenderParticles, cbv=[self.configBuffer], srv=[self.ParticlesBuffer], uav=[self.RenderParticlesBuffers[0]]),
+            Compute(shader=packRenderParticles, cbv=[self.configBuffer], srv=[self.ParticlesBuffer], uav=[self.RenderParticlesBuffers[1]]),
+        ]
+
         with open(SHADER_DIRECTORY + 'ReduceEnergy.hlsl') as file:
             reduceEnergyShader = hlsl.compile(file.read())
 
@@ -240,6 +261,22 @@ class ComputeEngine:
         self.computeForces.dispatch(self.particleDispatchX, 1, 1)
         self.reduceEnergy.dispatch(1, 1, 1)
         self.computePositions.dispatch(self.particleDispatchX, 1, 1)
+
+        # Publish a compact snapshot to the other render buffer. The renderer
+        # continues using the previously published buffer until this dispatch
+        # has been submitted, then switches on the CPU side.
+        nextIndex = 1 - self._renderBufferIndex
+        self.packRenderParticles[nextIndex].dispatch(self.particleDispatchX, 1, 1)
+        with self._renderBufferLock:
+            self._renderBufferIndex = nextIndex
+
+    def GetRenderParticlesBuffer(self):
+        with self._renderBufferLock:
+            return self.RenderParticlesBuffers[self._renderBufferIndex]
+
+    def GetRenderBufferIndex(self):
+        with self._renderBufferLock:
+            return self._renderBufferIndex
 
     # def ReadResults(self):
     #     self.PositionBuffer.copy_to(self.PositionReadBack)

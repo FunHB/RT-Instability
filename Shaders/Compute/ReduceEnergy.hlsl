@@ -5,7 +5,7 @@ cbuffer Config : register(b0) {
 StructuredBuffer<float> PartialEnergy : register(t0);
 RWStructuredBuffer<float> TotalEnergy : register(u0);
 
-[numthreads(256, 1, 1)]
+[numthreads(128, 1, 1)]
 void main(uint3 threadID : SV_DispatchThreadID) {
     if (threadID.x != 0) return;
 

@@ -1,11 +1,6 @@
-struct Particle {
-    float mass;
+struct RenderParticle {
     float2 position;
-    float2 velocity;
-    float2 force;
     uint id;
-    float sigma;
-    float epsilon;
 };
 
 cbuffer RenderConfig : register(b0) {
@@ -16,7 +11,7 @@ cbuffer RenderConfig : register(b0) {
     float4 bounds; // x=minX, y=maxX, z=minY, w=maxY
 }
 
-StructuredBuffer<Particle> Particles : register(t0);
+StructuredBuffer<RenderParticle> Particles : register(t0);
 StructuredBuffer<uint> Colors : register(t1);
 
 RWTexture2D<float4> RenderTarget : register(u0);
@@ -51,7 +46,7 @@ float4 ColorForId(uint id) {
     return float4(1.0, 1.0, 1.0, 1.0);
 }
 
-[numthreads(256, 1, 1)]
+[numthreads(128, 1, 1)]
 void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     uint index = dispatchThreadID.x;
     if (index >= n) {

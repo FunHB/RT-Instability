@@ -9,7 +9,7 @@ StructuredBuffer<uint> ParticleCellIndices : register(t0);
 RWStructuredBuffer<uint> CellWriteHeads : register(u0);
 RWStructuredBuffer<uint> SortedParticleIndices : register(u1);
 
-[numthreads(256, 1, 1)]
+[numthreads(128, 1, 1)]
 void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
     uint Index = dispatchThreadID.x;
     if (Index >= (uint)n) return;

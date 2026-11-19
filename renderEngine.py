@@ -92,20 +92,20 @@ class RenderEngine:
         with open(DRAW_PARTICLES_SHADER_PATH) as file:
             drawParticlesShader = hlsl.compile(file.read())
 
-        self.drawParticles = Compute(
-            shader=drawParticlesShader,
-            cbv=[self.renderConfigBuffer],
-            srv=[self.computeEngine.ParticlesBuffer, self.colorsBuffer],
-            uav=[self.renderTarget]
-        )
+        self.drawParticles = [
+            Compute(shader=drawParticlesShader, cbv=[self.renderConfigBuffer], srv=[self.computeEngine.RenderParticlesBuffers[0], self.colorsBuffer], uav=[self.renderTarget]),
+            Compute(shader=drawParticlesShader, cbv=[self.renderConfigBuffer], srv=[self.computeEngine.RenderParticlesBuffers[1], self.colorsBuffer], uav=[self.renderTarget]),
+        ]
 
         self.clearDispatchX = (self.width + 15) // 16
         self.clearDispatchY = (self.height + 15) // 16
-        self.drawDispatchX = (self.particles.size + 255) // 256
+        self.drawDispatchX = (self.particles.size + 127) // 128
 
     def Update(self):
+        # Select the latest compact, double-buffered simulation snapshot.
+        renderBufferIndex = self.computeEngine.GetRenderBufferIndex()
         self.clearRenderTarget.dispatch(self.clearDispatchX, self.clearDispatchY, 1)
-        self.drawParticles.dispatch(self.drawDispatchX, 1, 1)
+        self.drawParticles[renderBufferIndex].dispatch(self.drawDispatchX, 1, 1)
         self.swapchain.present(self.renderTarget)
 
         glfw.set_window_title(self.window, f"Simulation | {self.computeEngine.frame * self.computeEngine.dt:.2f} s")

@@ -32,7 +32,7 @@ StructuredBuffer<uint> CellOffsets : register(t0);
 StructuredBuffer<uint> SortedParticleIndices : register(t1);
 StructuredBuffer<TimeData> Time : register(t2);
 
-groupshared float EnergyScan[256];
+groupshared float EnergyScan[128];
 
 int2 GetCell(float2 position) {
     float2 normalizedPos = (position - bounds.xz) * gridSize / (bounds.yw - bounds.xz);
@@ -105,11 +105,15 @@ void ComputeBounds(inout Particle self) {
     float minRestrain = 0.01 * self.sigma;
 
     float rBottom = max(bottomDistance, minRestrain);
-    float sBottom = pow(0.5 * self.sigma / rBottom, 6);
+    float qBottom = 0.5 * self.sigma / rBottom;
+    float q2Bottom = qBottom * qBottom;
+    float sBottom = q2Bottom * q2Bottom * q2Bottom;
     float fBottom = 24.0 * self.epsilon * 0.5 / rBottom * sBottom * (2.0 * sBottom - 1.0);
 
     float rTop = max(topDistance, minRestrain);
-    float sTop = pow(0.5 * self.sigma / rTop, 6);
+    float qTop = 0.5 * self.sigma / rTop;
+    float q2Top = qTop * qTop;
+    float sTop = q2Top * q2Top * q2Top;
     float fTop = 24.0 * self.epsilon * 0.5 / rTop * sTop * (2.0 * sTop - 1.0);
 
     self.force.y += max(fBottom, 0.0);
@@ -122,7 +126,7 @@ void AddGravity(inout Particle self) {
     // Particles[i].force += Particles[i].mass * float2(0.0, -12.0);
 }
 
-[numthreads(256, 1, 1)]
+[numthreads(128, 1, 1)]
 void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID) {
     uint Index = dispatchThreadID.x;
     uint lane = groupThreadID.x;
