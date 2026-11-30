@@ -79,17 +79,26 @@ if __name__ == "__main__":
     shutdownEvent = Event()
 
     def Dispatch():
+        previousEnergy = 0.0
         nextStep = time.perf_counter()
 
-        while not shutdownEvent.is_set():
-            computeEngine.Dispatch()
+        with open('data', 'w') as file:
+            while not shutdownEvent.is_set():
+                computeEngine.Dispatch()
 
-            nextStep += dt
+                sample = computeEngine.GetLatestAsyncReadbackEnergies()
+                if sample is not None:
+                    frame, kineticEnergy, potentialEnergy, totalEnergy = sample
+                    file.write(f'{frame * dt:.2f} {kineticEnergy:.2f} {potentialEnergy:.2f} {totalEnergy:.2f}\n')
+                    # print(f'{frame * dt:.2f}  {total_energy:.2f}  {previousEnergy - total_energy:.2f}')
+                    # previousEnergy = total_energy
 
-            sleepTime = nextStep - time.perf_counter()
+                nextStep += dt
 
-            if sleepTime > 0:
-                time.sleep(sleepTime)
+                sleepTime = nextStep - time.perf_counter()
+
+                if sleepTime > 0:
+                    time.sleep(sleepTime)
 
     computeEngine = ComputeEngine(particles, dt, gravity)
     computeThread = Thread(target=Dispatch, daemon=True)

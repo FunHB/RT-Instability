@@ -71,15 +71,12 @@ class ComputeEngine:
         
         self.InitializeShader()
 
-        # Rendering uses alternating compact snapshots instead of reading the
-        # simulation buffer directly while it is being updated.
         self._renderBufferLock = threading.Lock()
         self._renderBufferIndex = 0
         self.packRenderParticles[0].dispatch(self.particleDispatchX, 1, 1)
 
-        # Auto-enable async sampling when a project-specific EnergyBuffer exists.
         if 'EnergyBuffer' in self.__dict__:
-            self.ConfigureAsyncReadback(sourceBuffer=self.TotalEnergyBuffer, sampleSize=4, intervalFrames=120, slots=4, lagSamples=2)
+            self.ConfigureAsyncReadback(sourceBuffer=self.EnergyBuffer, sampleSize=16 * self.particleDispatchX, intervalFrames=120, slots=4, lagSamples=2)
         
     def InitializeConstantBuffers(self):
         # Config
@@ -114,13 +111,12 @@ class ComputeEngine:
         self.ParticlesBuffer = Buffer(self.particles.bufferSize * self.particles.size, stride=self.particles.bufferSize)
         self.ParticlesUpload = Buffer(self.ParticlesBuffer.size, HEAP_UPLOAD)
 
-        # RenderParticle is { float2 position; uint id; } (12 bytes).
         self.RenderParticlesBuffers = [
             Buffer(12 * self.particles.size, stride=12),
             Buffer(12 * self.particles.size, stride=12),
         ]
 
-        self.EnergyBuffer = Buffer(4 * self.particleDispatchX, format=compushady.formats.R32_FLOAT)
+        self.EnergyBuffer = Buffer(16 * self.particleDispatchX, stride=16)
         self.TotalEnergyBuffer = Buffer(4, format=compushady.formats.R32_FLOAT)
 
         self.CellCountsBuffer = Buffer(4 * self.numberOfCells, format=compushady.formats.R32_UINT)
@@ -259,12 +255,9 @@ class ComputeEngine:
 
         # dispatch compute shader
         self.computeForces.dispatch(self.particleDispatchX, 1, 1)
-        self.reduceEnergy.dispatch(1, 1, 1)
+        self._ScheduleAsyncReadback()
         self.computePositions.dispatch(self.particleDispatchX, 1, 1)
 
-        # Publish a compact snapshot to the other render buffer. The renderer
-        # continues using the previously published buffer until this dispatch
-        # has been submitted, then switches on the CPU side.
         nextIndex = 1 - self._renderBufferIndex
         self.packRenderParticles[nextIndex].dispatch(self.particleDispatchX, 1, 1)
         with self._renderBufferLock:
@@ -277,16 +270,6 @@ class ComputeEngine:
     def GetRenderBufferIndex(self):
         with self._renderBufferLock:
             return self._renderBufferIndex
-
-    # def ReadResults(self):
-    #     self.PositionBuffer.copy_to(self.PositionReadBack)
-    #     self.particles.SetPositions(np.frombuffer(self.PositionReadBack.readback(self.particles.size * 8), dtype=np.float32).reshape((self.particles.size,2)))
-
-    # def ReadRenderResults(self):
-    #     self.PositionBuffer.copy_to(self.PositionReadBack)
-    #     self.particles.SetPositions(np.frombuffer(self.PositionReadBack.readback(self.particles.size * 8), dtype=np.float32).reshape((self.particles.size,2)))
-
-    #     return self.particles.GetPositions()
 
     def ConfigureAsyncReadback(self, sourceBuffer: Buffer, sampleSize: int, intervalFrames: int = 120, slots: int = 4, lagSamples: int = 2):
         if sampleSize <= 0:
@@ -401,3 +384,17 @@ class ComputeEngine:
         frame, payload = latest
         value = struct.unpack('f', payload[:4])[0]
         return frame, value
+
+    def GetLatestAsyncReadbackEnergies(self):
+        latest = None
+        for sample in self.GetAsyncReadbackSamples():
+            latest = sample
+
+        if latest is None:
+            return None
+
+        frame, payload = latest
+        values = struct.unpack(f'{len(payload) // 8}d', payload)
+        partial = np.asarray(values, dtype=np.float32).reshape((-1, 2))
+        kinetic, potential = partial.sum(axis=0)
+        return frame, float(kinetic), float(potential), float(kinetic + potential)

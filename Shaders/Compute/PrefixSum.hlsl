@@ -1,5 +1,4 @@
-cbuffer Config : register(b0)
-{
+cbuffer Config : register(b0) {
     int n;
     uint2 gridSize;
     uint padding;
@@ -17,15 +16,12 @@ groupshared uint WaveOffsets[8];
 void main(
     uint3 dispatchThreadID : SV_DispatchThreadID,
     uint3 groupID : SV_GroupID,
-    uint3 groupThreadID : SV_GroupThreadID)
-{
+    uint3 groupThreadID : SV_GroupThreadID) {
     uint localIndex = groupThreadID.x;
     uint globalIndex = dispatchThreadID.x;
     uint numberOfCells = gridSize.x * gridSize.y;
 
-    uint value = globalIndex < numberOfCells
-        ? CellCounts[globalIndex]
-        : 0;
+    uint value = globalIndex < numberOfCells ? CellCounts[globalIndex] : 0;
 
     uint laneIndex = WaveGetLaneIndex();
     uint laneCount = WaveGetLaneCount();
@@ -35,24 +31,20 @@ void main(
     uint wavePrefix = WavePrefixSum(value);
     uint waveTotal = WaveActiveSum(value);
 
-    if (laneIndex == laneCount - 1)
-    {
+    if (laneIndex == laneCount - 1) {
         WaveTotals[waveIndex] = waveTotal;
     }
 
     GroupMemoryBarrierWithGroupSync();
 
-    // The first wave scans the totals produced by all waves.
-    if (waveIndex == 0)
-    {
+    if (waveIndex == 0) {
         uint valueForWaveScan = laneIndex < waveCount
-            ? WaveTotals[laneIndex]
-            : 0;
+        ? WaveTotals[laneIndex]
+        : 0;
 
         uint waveOffset = WavePrefixSum(valueForWaveScan);
 
-        if (laneIndex < waveCount)
-        {
+        if (laneIndex < waveCount) {
             WaveOffsets[laneIndex] = waveOffset;
         }
     }
@@ -61,17 +53,14 @@ void main(
 
     uint exclusivePrefix = WaveOffsets[waveIndex] + wavePrefix;
 
-    if (globalIndex < numberOfCells)
-    {
+    if (globalIndex < numberOfCells) {
         CellOffsets[globalIndex] = exclusivePrefix;
     }
 
-    if (localIndex == 0)
-    {
+    if (localIndex == 0) {
         uint blockTotal = 0;
 
-        for (uint i = 0; i < waveCount; ++i)
-        {
+        for (uint i = 0; i < waveCount; ++i) {
             blockTotal += WaveTotals[i];
         }
 
