@@ -32,19 +32,13 @@ StructuredBuffer<TimeData> Time : register(t0);
 
 StructuredBuffer<float> Energy : register(t1);
 
-void ComputeX(inout Particle particle, TimeData timeData) {
-    float a = timeData.dt * 0.5 / particle.mass;
-    particle.position += timeData.dt * (particle.velocity + a * particle.force);
-}
-
-void ComputeV(inout Particle particle, TimeData timeData) {
-    float a = timeData.dt * 0.5 / particle.mass;
-    particle.velocity += a * particle.force;
-}
-
-void ApplyPeriodicBoundary(inout Particle particle) {
+void ApplyPeriodicBoundary(inout Particle self) {
     float width = bounds.y - bounds.x;
-    particle.position.x = bounds.x + fmod(particle.position.x - bounds.x + width, width);
+    self.position.x = bounds.x + fmod(self.position.x - bounds.x + width, width);
+}
+
+bool IsOutOfBounds(float2 position, float margin) {
+    return (position.x < bounds.x + margin || position.x > bounds.y - margin || position.y < bounds.z + margin || position.y > bounds.w - margin);
 }
 
 [numthreads(128, 1, 1)]
@@ -53,19 +47,21 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 
     if (Index >= (uint)n) return;
 
-    Particle particle = Particles[Index];
+    Particle self = Particles[Index];
     TimeData timeData = Time[0];
 
-    ComputeX(particle, timeData);
-
-    ApplyPeriodicBoundary(particle);
-
-    ComputeV(particle, timeData);
-
-    if (Time[0].frame % 1000 == 0) {
-        float totalEnergy = Energy[0];
-        // Particles[Index].velocity *= sqrt(DesiredEnergy / max(totalEnergy, 1e-20));
+    if (IsOutOfBounds(self.position, -1)) {
+        return;
     }
 
-    Particles[Index] = particle;
+    self.position += timeData.dt * self.velocity;
+
+    ApplyPeriodicBoundary(self);
+
+    // if (Time[0].frame % 1000 == 0) {
+    //     float totalEnergy = Energy[0];
+    //     Particles[Index].velocity *= sqrt(DesiredEnergy / max(totalEnergy, 1e-20));
+    // }
+
+    Particles[Index] = self;
 }

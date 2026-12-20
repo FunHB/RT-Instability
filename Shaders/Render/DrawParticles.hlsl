@@ -16,9 +16,18 @@ StructuredBuffer<uint> Colors : register(t1);
 
 RWTexture2D<float4> RenderTarget : register(u0);
 
+bool IsOutOfBounds(float2 position, float margin) {
+    return (position.x < bounds.x + margin || position.x > bounds.y - margin || position.y < bounds.z + margin || position.y > bounds.w - margin);
+}
+
 float2 NormalizePosition(float2 position) {
     float2 minBounds = bounds.xz;
     float2 maxBounds = bounds.yw;
+
+    if (IsOutOfBounds(position, 0.0)) {
+        return float2(-1.0, -1.0);
+    }
+
     return (position - minBounds) / max(maxBounds - minBounds, 1e-6.xx);
 }
 
@@ -53,7 +62,13 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
         return;
     }
 
-    int2 center = ToPixel(NormalizePosition(Particles[index].position));
+    float2 normalizedPosition = NormalizePosition(Particles[index].position);
+
+    if (normalizedPosition.x < 0.0 || normalizedPosition.y < 0.0) {
+        return;
+    }
+
+    int2 center = ToPixel(normalizedPosition);
     int radius = (int)pointRadiusPx;
     float4 color = ColorForId(Particles[index].id);
 

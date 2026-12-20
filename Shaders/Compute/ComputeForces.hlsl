@@ -43,7 +43,7 @@ uint GetCellIndex(uint2 cell) {
     return cell.x + cell.y * gridSize.x;
 }
 
-void Force(inout Particle self, Particle other) {
+void AccumulatePairInteraction(inout Particle self, Particle other, inout float potential) {
     float sigma = 0.5 * (self.sigma + other.sigma);
     float epsilon = sqrt(self.epsilon * other.epsilon);
     float2 rij = other.position - self.position;
@@ -55,19 +55,23 @@ void Force(inout Particle self, Particle other) {
     float r2 = dot(rij, rij);
     float rcut = 2.5 * sigma;
 
-    if (r2 <= rcut * rcut && r2 > 1e-12) {
-        float minDistance = 0.1 * sigma;
+    if (r2 > rcut * rcut) return;
 
-        r2 = max(r2, minDistance * minDistance);
+    float minDistance = 0.1 * sigma;
+    r2 = max(r2, minDistance * minDistance);
 
-        float invR2 = 1.0 / r2;
-        float s2 = (sigma * sigma) * invR2;
-        float s6 = s2 * s2 * s2;
-        float f = 24.0 * epsilon * s6 * invR2 * (1.0 - 2.0 * s6);
-        f = clamp(f, -1e5, 1e5);
+    float invR2 = 1.0 / r2;
+    float s2 = (sigma * sigma) * invR2;
+    float s6 = s2 * s2 * s2;
+    float f = 24.0 * epsilon * s6 * invR2 * (1.0 - 2.0 * s6);
+    f = clamp(f, -1e13, 1e13);
 
-        self.force += f * rij;
-    }
+    self.force += f * rij;
+
+    float s12 = s6 * s6;
+    float cutoffS6 = 1.0 / pow(2.5, 6.0);
+    float cutoffS12 = cutoffS6 * cutoffS6;
+    potential += 0.5 * 4.0 * epsilon * ((s12 - s6) - (cutoffS12 - cutoffS6));
 }
 
 int WrapCell(int cell, int count) {
@@ -76,7 +80,8 @@ int WrapCell(int cell, int count) {
     return cell;
 }
 
-void ComputeF(inout Particle self, uint i) {
+void ComputeInteractions(inout Particle self, uint i, out float potential) {
+    potential = 0.0;
     int2 cell = GetCell(self.position);
     int distance = 1;
 
@@ -96,7 +101,7 @@ void ComputeF(inout Particle self, uint i) {
                 uint particleID = SortedParticleIndices[j];
 
                 if (i != particleID) {
-                    Force(self, Particles[particleID]);
+                    AccumulatePairInteraction(self, Particles[particleID], potential);
                 }
             }
         }
@@ -132,31 +137,6 @@ void AddGravity(inout Particle self) {
     self.force += self.mass * gravity.xy;
 }
 
-float PairPotential(Particle self, Particle other) {
-    float sigma = 0.5 * (self.sigma + other.sigma);
-    float epsilon = sqrt(self.epsilon * other.epsilon);
-    float2 rij = other.position - self.position;
-
-    float width = bounds.y - bounds.x;
-    if (rij.x >  0.5 * width) rij.x -= width;
-    if (rij.x < -0.5 * width) rij.x += width;
-
-    float r2 = dot(rij, rij);
-    float rcut = 2.5 * sigma;
-    if (r2 > rcut * rcut || r2 <= 1e-12) return 0.0;
-
-    float minDistance = 0.1 * sigma;
-    r2 = max(r2, minDistance * minDistance);
-    float invR2 = 1.0 / r2;
-    float s2 = sigma * sigma * invR2;
-    float s6 = s2 * s2 * s2;
-    float s12 = s6 * s6;
-    float cutoffS6 = 1.0 / pow(2.5, 6.0);
-    float cutoffS12 = cutoffS6 * cutoffS6;
-
-    return 4.0 * epsilon * ((s12 - s6) - (cutoffS12 - cutoffS6));
-}
-
 float WallPotential(float distance, float sigma, float epsilon) {
     float minRestrain = 0.1 * sigma;
     float r = max(distance, minRestrain);
@@ -167,29 +147,8 @@ float WallPotential(float distance, float sigma, float epsilon) {
     return 2.0 * epsilon * (s * s - s + 0.25);
 }
 
-float PotentialEnergy(Particle self, uint i) {
+float ExternalPotentialEnergy(Particle self) {
     float potential = 0.0;
-    int2 cell = GetCell(self.position);
-    int distance = 1;
-
-    for (int x = cell.x - distance; x <= cell.x + distance; x++) {
-        for (int y = cell.y - distance; y <= cell.y + distance; y++) {
-            int wrappedX = WrapCell(x, (int)gridSize.x);
-            if (y < 0 || y >= (int)gridSize.y) continue;
-
-            uint cellIndex = GetCellIndex(uint2(wrappedX, y));
-            uint startIndex = CellOffsets[cellIndex];
-            uint endIndex = CellOffsets[cellIndex + 1];
-
-            for (uint j = startIndex; j < endIndex; j++) {
-                uint particleID = SortedParticleIndices[j];
-                if (i != particleID) {
-                    potential += 0.5 * PairPotential(self, Particles[particleID]);
-                }
-            }
-        }
-    }
-
     float bottomDistance = self.position.y - bounds.z;
     float topDistance = bounds.w - self.position.y;
     potential += WallPotential(bottomDistance, self.sigma, self.epsilon);
@@ -197,6 +156,10 @@ float PotentialEnergy(Particle self, uint i) {
 
     potential -= self.mass * dot(gravity.xy, self.position);
     return potential;
+}
+
+bool IsOutOfBounds(float2 position, float margin) {
+    return (position.x < bounds.x + margin || position.x > bounds.y - margin || position.y < bounds.z + margin || position.y > bounds.w - margin);
 }
 
 [numthreads(128, 1, 1)]
@@ -207,23 +170,28 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupThreadID : SV
 
     if (Index < (uint)n) {
         Particle self = Particles[Index];
-        self.force = float2(0.0, 0.0);
 
-        ComputeF(self, Index);
-        ComputeBounds(self);
-        AddGravity(self);
+        if (!IsOutOfBounds(self.position, -1)) {
+            self.force = float2(0.0, 0.0);
 
-        energy.x = 0.5 * (double)self.mass * (double)dot(self.velocity, self.velocity);
-        energy.y = (double)PotentialEnergy(self, Index);
+            float pairPotential;
+            ComputeInteractions(self, Index, pairPotential);
+            ComputeBounds(self);
+            AddGravity(self);
 
-        if (energy.x != energy.x) energy.x = 0.0;
-        if (energy.y != energy.y) energy.y = 0.0;
+            energy.x = 0.5 * (double)self.mass * (double)dot(self.velocity, self.velocity);
+            energy.y = (double)(pairPotential + ExternalPotentialEnergy(self));
 
-        energy = clamp(energy, double2(-1e30, -1e30), double2(1e30, 1e30));
-        float a = 0.5 * Time[0].dt / self.mass;
-        self.velocity += a * self.force;
+            if (energy.x != energy.x) energy.x = 0.0;
+            if (energy.y != energy.y) energy.y = 0.0;
 
-        Particles[Index] = self;
+            energy = clamp(energy, double2(-1e25, -1e25), double2(1e25, 1e25));
+
+            float a = Time[0].dt / self.mass;
+            self.velocity += a * self.force;
+
+            Particles[Index] = self;   
+        }
     }
 
     EnergyScan[lane] = energy;

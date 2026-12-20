@@ -1,3 +1,4 @@
+import csv
 import sys
 import time
 import traceback
@@ -42,16 +43,23 @@ def calculate_lattice(n, width, height):
 
 if __name__ == "__main__":
     n = 6384
+    # n = 3192
     dt = 0.0005
 
-    m_up = 2
+    m_up = 3
     sigma_up = 0.9412
 
     m_down = 1
     sigma_down = 1
 
     epsilon = 1
-    gravity = (0, -12.44)
+    # gravity = (0, -12.44)
+    gravity = (0, -15)
+
+    T = 60
+    T1 = 0.0
+    T2 = 0.0
+    maxEnergy = 60.0
 
     a = 140
     b = 37.5
@@ -66,15 +74,17 @@ if __name__ == "__main__":
 
     particles = Particles((xmin, xmax, ymin, ymax), maxSigma=max(sigma_up, sigma_down))
 
-    lower = Particles.GridRegion(xmin, xmax, ymin, -spacing / 2, spacing, count=3192)
-    upper = Particles.GridRegion(xmin, xmax, spacing / 2, ymax, spacing, count=3192)
+    margin = .5 * particles.maxSigma
 
-    particles.AddParticles(lower, mass=m_down, sigma=sigma_down, epsilon=epsilon, id=2)
-    particles.AddParticles(upper, mass=m_up, sigma=sigma_up, epsilon=epsilon, id=1)
+    lower = Particles.GridRegion(xmin, xmax, ymin + margin, -spacing / 2, spacing, count=particles_per_fluid)
+    upper = Particles.GridRegion(xmin, xmax, spacing / 2, ymax - margin, spacing, count=particles_per_fluid)
 
-    positions = particles.Get()['position']
+    particles.AddParticles(lower, mass=m_down, sigma=sigma_down, epsilon=epsilon, id=2, T=T1)
+    particles.AddParticles(upper, mass=m_up, sigma=sigma_up, epsilon=epsilon, id=1, T=T2)
 
-    particles.InitializeVelocities()
+    particles.InitializeVelocities(T=T, maxEnergy=maxEnergy)
+    
+    snapshotIntervalFrames = 1000
 
     shutdownEvent = Event()
 
@@ -82,29 +92,30 @@ if __name__ == "__main__":
         previousEnergy = 0.0
         nextStep = time.perf_counter()
 
-        with open('data', 'w') as file:
+        with open('energy.csv', 'w', newline='') as energyFile:
+            dataWriter = csv.writer(energyFile)
+            dataWriter.writerow(('frame', 'time', 'kinetic', 'potential', 'total'))
+
             while not shutdownEvent.is_set():
                 computeEngine.Dispatch()
 
                 sample = computeEngine.GetLatestAsyncReadbackEnergies()
                 if sample is not None:
                     frame, kineticEnergy, potentialEnergy, totalEnergy = sample
-                    file.write(f'{frame * dt:.2f} {kineticEnergy:.2f} {potentialEnergy:.2f} {totalEnergy:.2f}\n')
-                    # print(f'{frame * dt:.2f}  {total_energy:.2f}  {previousEnergy - total_energy:.2f}')
-                    # previousEnergy = total_energy
+                    dataWriter.writerow((frame, frame * dt, kineticEnergy, potentialEnergy, totalEnergy))
 
                 nextStep += dt
-
                 sleepTime = nextStep - time.perf_counter()
 
                 if sleepTime > 0:
                     time.sleep(sleepTime)
 
     computeEngine = ComputeEngine(particles, dt, gravity)
+
     computeThread = Thread(target=Dispatch, daemon=True)
     computeThread.start()
 
-    renderEngine = RenderEngine(particles, (xmin, xmax, ymin, ymax), computeEngine, print=False)
+    renderEngine = RenderEngine(particles, (xmin, xmax, ymin, ymax), computeEngine, print=True, snapshotIntervalFrames=snapshotIntervalFrames)
     renderEngine.RenderLoop()
 
     shutdownEvent.set()

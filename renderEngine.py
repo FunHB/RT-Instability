@@ -1,29 +1,54 @@
 import struct
 import time
+import zlib
+from pathlib import Path
 from typing import Tuple
 
 import numpy as np
 
 import compushady.formats
 import glfw
-from compushady import Buffer, Compute, Texture2D, HEAP_UPLOAD
+from compushady import Buffer, Compute, Texture2D, HEAP_READBACK, HEAP_UPLOAD
 from compushady.shaders import hlsl
 from compushady.utils import create_swapchain_from_glfw
 
 from Types import Particles
 from computeEngine import ComputeEngine, Align256
 
+SNAPSHOT_DIRECTORY = Path('Snapshots')
+
 SHADER_DIRECTORY = 'Shaders/Render/'
 
 CLEAR_RENDER_TARGET_SHADER_PATH = SHADER_DIRECTORY + 'ClearRenderTarget.hlsl'
 DRAW_PARTICLES_SHADER_PATH = SHADER_DIRECTORY + 'DrawParticles.hlsl'
 
+
+def _WritePng(path: Path, rgbPixels: np.ndarray) -> None:
+    height, width, _ = rgbPixels.shape
+    imageData = b''.join(b'\x00' + row.tobytes() for row in rgbPixels)
+
+    def chunk(chunkType: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack('!I', len(data))
+            + chunkType
+            + data
+            + struct.pack('!I', zlib.crc32(chunkType + data) & 0xFFFFFFFF)
+        )
+
+    with path.open('wb') as imageFile:
+        imageFile.write(b'\x89PNG\r\n\x1a\n')
+        imageFile.write(chunk(b'IHDR', struct.pack('!2I5B', width, height, 8, 2, 0, 0, 0)))
+        imageFile.write(chunk(b'IDAT', zlib.compress(imageData)))
+        imageFile.write(chunk(b'IEND', b''))
+
+
 class RenderEngine:
-    def __init__(self, particles: Particles, bounds: Tuple[float, float, float, float], computeEngine: ComputeEngine, print: bool = False):
+    def __init__(self, particles: Particles, bounds: Tuple[float, float, float, float], computeEngine: ComputeEngine, print: bool = False, snapshotIntervalFrames: int = 1000):
         self.computeEngine = computeEngine
         self.particles = particles
         self.bounds = bounds
         self.print = print
+        self.snapshotIntervalFrames = snapshotIntervalFrames
 
         self.particleSize = 3   # px
         self.colors = np.array([0xFF000000, 0xFFFF7700, 0xFF222282], dtype=np.uint32)
@@ -40,6 +65,8 @@ class RenderEngine:
 
         self.fps = 30
         self.lastRender = time.perf_counter()
+        # self.nextSnapshotFrame = self.snapshotIntervalFrames
+        self.nextSnapshotFrame = 0
 
         if not glfw.init():
             raise RuntimeError('Failed to initialize GLFW.')
@@ -55,6 +82,7 @@ class RenderEngine:
 
         self.swapchain = create_swapchain_from_glfw(self.window, format=compushady.formats.B8G8R8A8_UNORM)
         self.renderTarget = Texture2D(self.width, self.height, compushady.formats.B8G8R8A8_UNORM)
+        self.snapshotReadbackBuffer = Buffer(self.width * self.height * 4, HEAP_READBACK)
 
         self.InitializeBuffers()
         self.InitializeShader()
@@ -108,7 +136,22 @@ class RenderEngine:
         self.drawParticles[renderBufferIndex].dispatch(self.drawDispatchX, 1, 1)
         self.swapchain.present(self.renderTarget)
 
-        glfw.set_window_title(self.window, f"Simulation | {self.computeEngine.frame * self.computeEngine.dt:.2f} s")
+        simulationFrame = self.computeEngine.frame
+        if self.print and simulationFrame >= self.nextSnapshotFrame:
+            self.SaveSnapshot(simulationFrame)
+            self.nextSnapshotFrame = (simulationFrame // self.snapshotIntervalFrames + 1) * self.snapshotIntervalFrames
+
+        glfw.set_window_title(self.window, f"Simulation | {simulationFrame * self.computeEngine.dt:.2f} s")
+
+    def SaveSnapshot(self, frame: int) -> None:
+        self.renderTarget.copy_to(self.snapshotReadbackBuffer, width=self.width, height=self.height)
+        bgraPixels = np.frombuffer(self.snapshotReadbackBuffer.readback2d(self.width * 4, self.width, self.height, 4), dtype=np.uint8).reshape(self.height, self.width, 4)
+
+        rgbPixels = bgraPixels[:, :, [2, 1, 0]]
+
+        SNAPSHOT_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        snapshotPath = SNAPSHOT_DIRECTORY / f'frame_{frame:08d}.png'
+        _WritePng(snapshotPath, rgbPixels)
 
     def RenderLoop(self):
         try:

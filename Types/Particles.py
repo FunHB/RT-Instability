@@ -67,7 +67,7 @@ class Particles:
         self.mass = self.particles['mass']
         self.id = self.particles['id']
 
-    def AddParticles(self, positions, mass: float = 1, sigma: float = 1, epsilon: float = 0.1, id: int = 0, velocities: NDArray | None = None):
+    def AddParticles(self, positions, mass: float = 1, sigma: float = 1, epsilon: float = 0.1, id: int = 0, T: float = 0.0):
         n = len(positions)
         particles = np.zeros(n, dtype=PARTICLE_DTYPE)
 
@@ -77,10 +77,10 @@ class Particles:
         particles['epsilon'] = epsilon
         particles['id'] = id
 
-        if velocities is None:
+        if T == 0:
             particles['velocity'] = 0.0
         else:
-            particles['velocity'] = velocities
+            particles['velocity'] = self.GetVelocities(n, mass, T)
 
         particles['force'] = 0.0
 
@@ -89,18 +89,20 @@ class Particles:
 
         self.Set(particles)
 
-    def GetVelocities(self, numberOfParticles: int, mass: float):
-        velocities = np.random.normal(0.0, np.sqrt(60.0 / mass), size=(numberOfParticles, 2))
-        return velocities
+    def GetVelocities(self, numberOfParticles: int, mass: float, T: float = 60.0) -> NDArray:
+        return np.random.normal(0.0, np.sqrt(T / mass), size=(numberOfParticles, 2))
 
-    def InitializeVelocities(self):
+    def InitializeVelocities(self, T: float = 60.0, maxEnergy: float = 60.0):
         masses = self.particles['mass'].astype(np.float32)
         n = self.size
 
-        self.particles['velocity'] = np.random.normal(0.0, np.sqrt(60.0 / masses)[:, None], size=(n, 2)).astype(np.float32)
+        self.particles['velocity'] = np.random.normal(0.0, np.sqrt(T / masses)[:, None], size=(n, 2)).astype(np.float32)
+
+        if (T == 0 or maxEnergy == 0):
+            return
 
         energy = 0.5 * np.sum(masses[:, None] * self.particles['velocity']**2)
-        self.particles['velocity'] *= np.sqrt((60.0 * n) / energy)
+        self.particles['velocity'] *= np.sqrt((maxEnergy * n) / energy)
 
     @staticmethod
     def GridRegion(xmin: float, xmax: float, ymin: float, ymax: float, spacing: float, count=None):
