@@ -17,6 +17,8 @@ THREAD_NUM = 128
 SHADER_DIRECTORY = 'Shaders/Compute/'
 
 COMPUTE_FORCES_SHADER_PATH = SHADER_DIRECTORY + 'ComputeForces.hlsl'
+COMPUTE_CENTER_OF_MASS_SHADER_PATH = SHADER_DIRECTORY + 'ComputeCenterOfMass.hlsl'
+FINALIZE_REFERENCE_PLANE_SHADER_PATH = SHADER_DIRECTORY + 'FinalizeReferencePlane.hlsl'
 COMPUTE_POSITIONS_SHADER_PATH = SHADER_DIRECTORY + 'ComputePositions.hlsl'
 COUNT_PARTICLES_SHADER_PATH = SHADER_DIRECTORY + 'CountParticlesPerCell.hlsl'
 PREFIX_SUM_BLOCKS_SHADER_PATH = SHADER_DIRECTORY + 'PrefixSum.hlsl'
@@ -31,8 +33,14 @@ def Align256(size):
     return (size + 255) & ~255
 
 class ComputeEngine:
-    def __init__(self, particles: Particles, dt: float, gravity: Tuple[float, float]):
+    def __init__(self, particles: Particles, dt: float, gravity: Tuple[float, float], interfaceY: float = 0.0):
         self.particles = particles
+        self.interfaceY = interfaceY
+        initialParticles = self.particles.particles
+        self.initialCenterOfMassY = float(np.average(
+            initialParticles['position'][:, 1],
+            weights=initialParticles['mass'],
+        ))
 
         maxSigma = np.max(self.particles.particles['sigma'])
         rCut = 2.5 * maxSigma
@@ -76,7 +84,7 @@ class ComputeEngine:
         self.packRenderParticles[0].dispatch(self.particleDispatchX, 1, 1)
 
         if 'EnergyBuffer' in self.__dict__:
-            self.ConfigureAsyncReadback(sourceBuffer=self.EnergyBuffer, sampleSize=16 * self.particleDispatchX, intervalFrames=120, slots=4, lagSamples=2)
+            self.ConfigureAsyncReadback(sourceBuffer=self.EnergyBuffer, sampleSize=48 * self.particleDispatchX, intervalFrames=120, slots=4, lagSamples=2)
         
     def InitializeConstantBuffers(self):
         # Config
@@ -85,6 +93,16 @@ class ComputeEngine:
 
         self.configUpload.upload(struct.pack('I2II2f', self.particles.size, *self.gridSize, 0, *self.gravity))
         self.configUpload.copy_to(self.configBuffer)
+
+        self.referencePlaneConfigBuffer = Buffer(Align256(12))
+        self.referencePlaneConfigUpload = Buffer(self.referencePlaneConfigBuffer.size, HEAP_UPLOAD)
+        self.referencePlaneConfigUpload.upload(struct.pack(
+            'I2f',
+            self.particleDispatchX,
+            self.interfaceY,
+            self.initialCenterOfMassY,
+        ))
+        self.referencePlaneConfigUpload.copy_to(self.referencePlaneConfigBuffer)
 
         # Bounds
         self.boundsBuffer = Buffer(Align256(4 * 4))
@@ -116,8 +134,10 @@ class ComputeEngine:
             Buffer(12 * self.particles.size, stride=12),
         ]
 
-        self.EnergyBuffer = Buffer(16 * self.particleDispatchX, stride=16)
+        self.EnergyBuffer = Buffer(48 * self.particleDispatchX, stride=48)
         self.TotalEnergyBuffer = Buffer(4, format=compushady.formats.R32_FLOAT)
+        self.CenterOfMassBuffer = Buffer(16 * self.particleDispatchX, stride=16)
+        self.ReferencePlaneBuffer = Buffer(4, stride=4)
 
         self.CellCountsBuffer = Buffer(4 * self.numberOfCells, format=compushady.formats.R32_UINT)
         self.CellOffsetsBuffer = Buffer(int(4 * (self.gridSize[0] * self.gridSize[1] + 1)), format=compushady.formats.R32_UINT)
@@ -211,8 +231,28 @@ class ComputeEngine:
         self.computeForces = Compute(
             shader=computeForces,
             cbv=[self.configBuffer, self.boundsBuffer],
-            srv=[self.CellOffsetsBuffer, self.SortedParticleIndicesBuffer, self.timeBuffer],
+            srv=[self.CellOffsetsBuffer, self.SortedParticleIndicesBuffer, self.timeBuffer, self.ReferencePlaneBuffer],
             uav=[self.ParticlesBuffer, self.EnergyBuffer]
+        )
+
+        with open(COMPUTE_CENTER_OF_MASS_SHADER_PATH) as file:
+            computeCenterOfMass = hlsl.compile(file.read())
+
+        self.computeCenterOfMass = Compute(
+            shader=computeCenterOfMass,
+            cbv=[self.configBuffer, self.boundsBuffer],
+            srv=[self.ParticlesBuffer],
+            uav=[self.CenterOfMassBuffer]
+        )
+
+        with open(FINALIZE_REFERENCE_PLANE_SHADER_PATH) as file:
+            finalizeReferencePlane = hlsl.compile(file.read())
+
+        self.finalizeReferencePlane = Compute(
+            shader=finalizeReferencePlane,
+            cbv=[self.referencePlaneConfigBuffer],
+            srv=[self.CenterOfMassBuffer],
+            uav=[self.ReferencePlaneBuffer]
         )
 
         with open(PACK_RENDER_PARTICLES_SHADER_PATH) as file:
@@ -220,7 +260,7 @@ class ComputeEngine:
 
         self.packRenderParticles = [
             Compute(shader=packRenderParticles, cbv=[self.configBuffer], srv=[self.ParticlesBuffer], uav=[self.RenderParticlesBuffers[0]]),
-            Compute(shader=packRenderParticles, cbv=[self.configBuffer], srv=[self.ParticlesBuffer], uav=[self.RenderParticlesBuffers[1]]),
+            Compute(shader=packRenderParticles, cbv=[self.configBuffer], srv=[self.ParticlesBuffer], uav=[self.RenderParticlesBuffers[1]])
         ]
 
         with open(SHADER_DIRECTORY + 'ReduceEnergy.hlsl') as file:
@@ -252,6 +292,9 @@ class ComputeEngine:
 
         # compute cells and upload cell offsets
         self.CalculateCells()
+
+        self.computeCenterOfMass.dispatch(self.particleDispatchX, 1, 1)
+        self.finalizeReferencePlane.dispatch(1, 1, 1)
 
         # dispatch compute shader
         self.computeForces.dispatch(self.particleDispatchX, 1, 1)
@@ -304,19 +347,20 @@ class ComputeEngine:
 
     def Shutdown(self):
         self._energyStopEvent.set()
+        
         if self._energyReadbackThread is not None and self._energyReadbackThread.is_alive():
             self._energyReadbackThread.join(timeout=1.0)
 
     def _ScheduleAsyncReadback(self):
         if not self._energyReadbackConfigured:
             return
+        
         if self.frame % self._energyIntervalFrames != 0:
             return
 
         with self._energyStateLock:
             slot = self._energyWriteSlot
 
-            # Skip this sample when consumer is slower than producer.
             if self._energySlotFrames[slot] != -1:
                 return
 
@@ -334,9 +378,12 @@ class ComputeEngine:
 
             with self._energyStateLock:
                 frame = self._energySlotFrames[slot]
+
             payload = self._energyReadbackBuffers[slot].readback(self._energySampleSize)
+            
             with self._energyStateLock:
                 self._energySlotFrames[slot] = -1
+            
             self._energySamples.put((frame, payload))
 
     def _GetReadyReadbackSlot(self) -> int:
@@ -375,6 +422,7 @@ class ComputeEngine:
 
     def GetLatestAsyncReadbackFloat(self):
         latest = None
+        
         for sample in self.GetAsyncReadbackSamples():
             latest = sample
 
@@ -387,6 +435,7 @@ class ComputeEngine:
 
     def GetLatestAsyncReadbackEnergies(self):
         latest = None
+        
         for sample in self.GetAsyncReadbackSamples():
             latest = sample
 
@@ -394,7 +443,9 @@ class ComputeEngine:
             return None
 
         frame, payload = latest
-        values = struct.unpack(f'{len(payload) // 8}d', payload)
-        partial = np.asarray(values, dtype=np.float32).reshape((-1, 2))
-        kinetic, potential = partial.sum(axis=0)
-        return frame, float(kinetic), float(potential), float(kinetic + potential)
+        partial = np.frombuffer(payload, dtype=np.dtype([('energy', np.float64, (4,)), ('counts', np.uint32, (4,))]))
+        kinetic, ljPotential, wallPotential, gravityPotential = partial['energy'].sum(axis=0)
+        heavyBelow, lightAbove, heavyCount, lightCount = partial['counts'].sum(axis=0)
+        potential = ljPotential + wallPotential + gravityPotential
+        
+        return (frame, float(kinetic), float(potential), float(kinetic + potential), float(ljPotential), float(wallPotential), float(gravityPotential), int(heavyBelow), int(lightAbove), int(heavyCount), int(lightCount))

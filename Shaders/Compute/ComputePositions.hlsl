@@ -58,10 +58,5 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID) {
 
     ApplyPeriodicBoundary(self);
 
-    // if (Time[0].frame % 1000 == 0) {
-    //     float totalEnergy = Energy[0];
-    //     Particles[Index].velocity *= sqrt(DesiredEnergy / max(totalEnergy, 1e-20));
-    // }
-
     Particles[Index] = self;
 }

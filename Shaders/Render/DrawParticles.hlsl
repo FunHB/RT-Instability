@@ -42,11 +42,7 @@ int2 ToPixel(float2 normalizedPosition) {
 }
 
 float4 UnpackRGBA8(uint packed) {
-    return float4(
-        (packed & 0xFF)        / 255.0,
-        ((packed >> 8) & 0xFF) / 255.0,
-        ((packed >> 16) & 0xFF) / 255.0,
-        ((packed >> 24) & 0xFF) / 255.0);
+    return float4((packed & 0xFF) / 255.0, ((packed >> 8) & 0xFF) / 255.0, ((packed >> 16) & 0xFF) / 255.0, ((packed >> 24) & 0xFF) / 255.0);
 }
 
 float4 ColorForId(uint id) {

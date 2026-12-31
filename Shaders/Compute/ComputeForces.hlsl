@@ -26,13 +26,19 @@ cbuffer Boundaries : register(b1) {
 
 RWStructuredBuffer<Particle> Particles : register(u0);
 
-RWStructuredBuffer<double2> Energy : register(u1);
+struct EnergyData {
+    double4 energy;
+    uint4 counts;
+};
+
+RWStructuredBuffer<EnergyData> Energy : register(u1);
 
 StructuredBuffer<uint> CellOffsets : register(t0);
 StructuredBuffer<uint> SortedParticleIndices : register(t1);
 StructuredBuffer<TimeData> Time : register(t2);
+StructuredBuffer<float> ReferencePlane : register(t3);
 
-groupshared double2 EnergyScan[128];
+groupshared EnergyData EnergyScan[128];
 
 int2 GetCell(float2 position) {
     float2 normalizedPos = (position - bounds.xz) * gridSize / (bounds.yw - bounds.xz);
@@ -147,15 +153,15 @@ float WallPotential(float distance, float sigma, float epsilon) {
     return 2.0 * epsilon * (s * s - s + 0.25);
 }
 
-float ExternalPotentialEnergy(Particle self) {
-    float potential = 0.0;
+float2 ExternalPotentialEnergy(Particle self) {
+    float wallPotential = 0.0;
     float bottomDistance = self.position.y - bounds.z;
     float topDistance = bounds.w - self.position.y;
-    potential += WallPotential(bottomDistance, self.sigma, self.epsilon);
-    potential += WallPotential(topDistance, self.sigma, self.epsilon);
+    wallPotential += WallPotential(bottomDistance, self.sigma, self.epsilon);
+    wallPotential += WallPotential(topDistance, self.sigma, self.epsilon);
 
-    potential -= self.mass * dot(gravity.xy, self.position);
-    return potential;
+    float gravityPotential = -self.mass * dot(gravity.xy, self.position);
+    return float2(wallPotential, gravityPotential);
 }
 
 bool IsOutOfBounds(float2 position, float margin) {
@@ -166,26 +172,42 @@ bool IsOutOfBounds(float2 position, float margin) {
 void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupThreadID : SV_GroupThreadID, uint3 groupID : SV_GroupID) {
     uint Index = dispatchThreadID.x;
     uint lane = groupThreadID.x;
-    double2 energy = double2(0.0, 0.0);
+    EnergyData result;
+    result.energy = double4(0.0, 0.0, 0.0, 0.0);
+    result.counts = uint4(0, 0, 0, 0);
 
     if (Index < (uint)n) {
         Particle self = Particles[Index];
 
-        if (!IsOutOfBounds(self.position, -1)) {
+        if (!IsOutOfBounds(self.position, 0)) {
+
+            if (self.id == 1) {
+                result.counts.z = 1;
+                if (self.position.y < ReferencePlane[0]) result.counts.x = 1;
+            } else if (self.id == 2) {
+                result.counts.w = 1;
+                if (self.position.y > ReferencePlane[0]) result.counts.y = 1;
+            }
+
             self.force = float2(0.0, 0.0);
 
             float pairPotential;
             ComputeInteractions(self, Index, pairPotential);
             ComputeBounds(self);
             AddGravity(self);
+            float2 externalPotential = ExternalPotentialEnergy(self);
 
-            energy.x = 0.5 * (double)self.mass * (double)dot(self.velocity, self.velocity);
-            energy.y = (double)(pairPotential + ExternalPotentialEnergy(self));
+            result.energy.x = 0.5 * (double)self.mass * (double)dot(self.velocity, self.velocity);
+            result.energy.y = (double)pairPotential;
+            result.energy.z = (double)externalPotential.x;
+            result.energy.w = (double)externalPotential.y;
 
-            if (energy.x != energy.x) energy.x = 0.0;
-            if (energy.y != energy.y) energy.y = 0.0;
+            if (result.energy.x != result.energy.x) result.energy.x = 0.0;
+            if (result.energy.y != result.energy.y) result.energy.y = 0.0;
+            if (result.energy.z != result.energy.z) result.energy.z = 0.0;
+            if (result.energy.w != result.energy.w) result.energy.w = 0.0;
 
-            energy = clamp(energy, double2(-1e25, -1e25), double2(1e25, 1e25));
+            result.energy = clamp(result.energy, double4(-1e25, -1e25, -1e25, -1e25), double4(1e25, 1e25, 1e25, 1e25));
 
             float a = Time[0].dt / self.mass;
             self.velocity += a * self.force;
@@ -194,11 +216,14 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupThreadID : SV
         }
     }
 
-    EnergyScan[lane] = energy;
+    EnergyScan[lane] = result;
     GroupMemoryBarrierWithGroupSync();
 
     for (uint stride = 64; stride > 0; stride >>= 1) {
-        if (lane < stride) EnergyScan[lane] += EnergyScan[lane + stride];
+        if (lane < stride) {
+            EnergyScan[lane].energy += EnergyScan[lane + stride].energy;
+            EnergyScan[lane].counts += EnergyScan[lane + stride].counts;
+        }
         GroupMemoryBarrierWithGroupSync();
     }
 

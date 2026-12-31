@@ -8,22 +8,17 @@ from .SharedBuffer import SharedBuffer
 
 PARTICLE_PROPERTY_TYPE = np.float32
 PARTICLE_DTYPE = np.dtype([
-    ('mass',     PARTICLE_PROPERTY_TYPE),      # float  (4 bytes)
-    ('position', PARTICLE_PROPERTY_TYPE, (2,)),  # float2 (8 bytes)
-    ('velocity', PARTICLE_PROPERTY_TYPE, (2,)),  # float2 (8 bytes)
-    ('force',    PARTICLE_PROPERTY_TYPE, (2,)),  # float2 (8 bytes)
-    # ('cell',     np.uint32,  (2,)),  # uint2   (8 bytes)
-    ('id',       np.uint32),        # uint    (4 bytes)
-    ('sigma',    PARTICLE_PROPERTY_TYPE),      # float  (4 bytes)
-    ('epsilon',  PARTICLE_PROPERTY_TYPE),      # float  (4 bytes)
-    # --------------------------------------------------
-    # Hidden Compiler Padding:       (4 bytes added automatically to align struct size to 8)
+    ('mass',     PARTICLE_PROPERTY_TYPE),
+    ('position', PARTICLE_PROPERTY_TYPE, (2,)),
+    ('velocity', PARTICLE_PROPERTY_TYPE, (2,)),
+    ('force',    PARTICLE_PROPERTY_TYPE, (2,)),
+    ('id',       np.uint32),
+    ('sigma',    PARTICLE_PROPERTY_TYPE),
+    ('epsilon',  PARTICLE_PROPERTY_TYPE)
 ], align=True)
 
 POSITION_DTYPE = np.dtype([
-    ('position', np.float32, (2,)),  # float2 (8 bytes)
-    # --------------------------------------------------
-    # Hidden Compiler Padding:       (4 bytes added automatically to align struct size to 8)
+    ('position', np.float32, (2,))
 ], align=True)
 
 assert PARTICLE_DTYPE.itemsize == 40, f'Unexpected GPU particle stride: {PARTICLE_DTYPE.itemsize}'
@@ -106,7 +101,7 @@ class Particles:
 
     @staticmethod
     def GridRegion(xmin: float, xmax: float, ymin: float, ymax: float, spacing: float, count=None):
-        x = np.arange(xmin, xmax + 1e-6, spacing)
+        x = np.arange(xmin, xmax, spacing)
         y = np.arange(ymin, ymax + 1e-6, spacing)
 
         xx, yy = np.meshgrid(x, y)

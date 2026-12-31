@@ -15,8 +15,6 @@ from compushady.utils import create_swapchain_from_glfw
 from Types import Particles
 from computeEngine import ComputeEngine, Align256
 
-SNAPSHOT_DIRECTORY = Path('Snapshots')
-
 SHADER_DIRECTORY = 'Shaders/Render/'
 
 CLEAR_RENDER_TARGET_SHADER_PATH = SHADER_DIRECTORY + 'ClearRenderTarget.hlsl'
@@ -43,14 +41,16 @@ def _WritePng(path: Path, rgbPixels: np.ndarray) -> None:
 
 
 class RenderEngine:
-    def __init__(self, particles: Particles, bounds: Tuple[float, float, float, float], computeEngine: ComputeEngine, print: bool = False, snapshotIntervalFrames: int = 1000):
+    def __init__(self, particles: Particles, bounds: Tuple[float, float, float, float], computeEngine: ComputeEngine, print: bool = False, runDirectory: Path = Path('.'), snapshotIntervalFrames: int = 1000):
         self.computeEngine = computeEngine
         self.particles = particles
         self.bounds = bounds
         self.print = print
         self.snapshotIntervalFrames = snapshotIntervalFrames
 
-        self.particleSize = 3   # px
+        self.snapshotDirectory = runDirectory / 'Snapshots'
+
+        self.particleSize = 2   # px
         self.colors = np.array([0xFF000000, 0xFFFF7700, 0xFF222282], dtype=np.uint32)
 
         boundsWidth = (self.bounds[1] - self.bounds[0])
@@ -122,7 +122,7 @@ class RenderEngine:
 
         self.drawParticles = [
             Compute(shader=drawParticlesShader, cbv=[self.renderConfigBuffer], srv=[self.computeEngine.RenderParticlesBuffers[0], self.colorsBuffer], uav=[self.renderTarget]),
-            Compute(shader=drawParticlesShader, cbv=[self.renderConfigBuffer], srv=[self.computeEngine.RenderParticlesBuffers[1], self.colorsBuffer], uav=[self.renderTarget]),
+            Compute(shader=drawParticlesShader, cbv=[self.renderConfigBuffer], srv=[self.computeEngine.RenderParticlesBuffers[1], self.colorsBuffer], uav=[self.renderTarget])
         ]
 
         self.clearDispatchX = (self.width + 15) // 16
@@ -149,14 +149,15 @@ class RenderEngine:
 
         rgbPixels = bgraPixels[:, :, [2, 1, 0]]
 
-        SNAPSHOT_DIRECTORY.mkdir(parents=True, exist_ok=True)
-        snapshotPath = SNAPSHOT_DIRECTORY / f'frame_{frame:08d}.png'
+        self.snapshotDirectory.mkdir(parents=True, exist_ok=True)
+        snapshotPath = self.snapshotDirectory / f'frame_{frame:08d}.png'
         _WritePng(snapshotPath, rgbPixels)
 
     def RenderLoop(self):
         try:
             while not glfw.window_should_close(self.window):
                 now = time.perf_counter()
+                
                 if now - self.lastRender >= 1 / self.fps:
                     self.lastRender = now
                     self.Update()
